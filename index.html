@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <title>Girne Koleji 3D - By Berke Özger</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Arial Black', sans-serif; }
+        #ui { position: absolute; top: 20px; width: 100%; text-align: center; color: white; pointer-events: none; z-index: 10; display: none; }
+        #bars { display: flex; flex-direction: column; align-items: center; margin-top: 10px; }
+        .bar-bg { width: 300px; height: 18px; background: #222; border-radius: 20px; border: 2px solid #444; overflow: hidden; }
+        #stamina-bar { width: 100%; height: 100%; background: #00d2ff; }
+        #status-msg { font-size: 32px; font-weight: bold; margin-top: 20px; color: #ff0000; text-shadow: 0 0 15px #000; min-height: 40px; }
+        
+        /* İmza Alanı */
+        #signature { 
+            position: fixed; 
+            bottom: 15px; 
+            right: 20px; 
+            color: rgba(255, 255, 255, 0.5); 
+            font-family: 'Courier New', monospace; 
+            font-size: 14px; 
+            letter-spacing: 2px;
+            z-index: 100;
+            pointer-events: none;
+            text-shadow: 1px 1px 2px black;
+        }
+
+        .overlay { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.95); display: flex; flex-direction: column; justify-content: center; align-items: center; z-index: 20; color: white; text-align: center; }
+        button { padding: 20px 50px; font-size: 1.5rem; border: none; cursor: pointer; border-radius: 50px; background: #2ecc71; color: white; font-weight: bold; transition: 0.2s; pointer-events: auto; }
+        button:hover { transform: scale(1.1); background: #27ae60; }
+        #shield-indicator { color: #00ffff; font-size: 18px; font-weight: bold; display: none; margin-top: 5px; }
+    </style>
+</head>
+<body>
+
+<div id="signature">BY THE BERKE ÖZGER</div>
+
+<div id="ui">
+    <div style="font-size: 28px;">PUAN: <span id="score-val">0</span></div>
+    <div id="bars">
+        <div style="color: #00d2ff; font-size: 12px; margin-bottom: 5px;">SHIFT: DEPAR ENERJİSİ</div>
+        <div class="bar-bg"><div id="stamina-bar"></div></div>
+        <div id="shield-indicator">KALKAN AKTİF! 🛡️</div>
+    </div>
+    <div id="status-msg"></div>
+</div>
+
+<div id="start-screen" class="overlay">
+    <h1 style="color: #00d2ff; font-size: 50px;">GİRNE KOLEJİ 3D</h1>
+    <p>Depar için SHIFT'e basılı tut. Kalkanları topla!</p>
+    <button onclick="startGame()">OYUNA BAŞLA</button>
+</div>
+
+<div id="game-over-screen" class="overlay" style="display: none;">
+    <h1 id="death-reason" style="color: #ff3333; font-size: 50px;">OYUN BİTTİ</h1>
+    <button onclick="resetGame()">TEKRAR DENE</button>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+<script>
+    let scene, camera, renderer, player, animationId, spawnTimer, kediInterval;
+    let obstacles = [], books = [], shields = [];
+    let score = 0, gameActive = false, baseSpeed = 0.55;
+    let stamina = 100, isSprinting = false, isShielded = false;
+    let kediActive = false, chaseTimeLeft = 3.0, kediGrup, shieldOrb;
+
+    function init() {
+        if (renderer) return;
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x020205);
+        scene.fog = new THREE.Fog(0x020205, 10, 80);
+        camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 4, 10);
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+        scene.add(new THREE.AmbientLight(0xffffff, 1.2));
+        scene.add(new THREE.GridHelper(200, 40, 0x00d2ff, 0x222222));
+
+        player = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshPhongMaterial({ color: 0x00d2ff }));
+        player.position.y = 0.5;
+        scene.add(player);
+
+        shieldOrb = new THREE.Mesh(new THREE.SphereGeometry(1.2, 16, 16), new THREE.MeshBasicMaterial({ color: 0x00ffff, wireframe: true, transparent: true, opacity: 0.4 }));
+        shieldOrb.visible = false;
+        player.add(shieldOrb);
+
+        kediGrup = new THREE.Group();
+        kediGrup.add(new THREE.Mesh(new THREE.BoxGeometry(2.5, 1.8, 1.5), new THREE.MeshPhongMaterial({ color: 0x111111 })));
+        const eye = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.2), new THREE.MeshBasicMaterial({ color: 0xff0000 }));
+        eye.position.set(0.7, 0.6, 0.8); const eye2 = eye.clone(); eye2.position.x = -0.7;
+        kediGrup.add(eye, eye2);
+        kediGrup.visible = false;
+        scene.add(kediGrup);
+
+        window.addEventListener('keydown', (e) => {
+            if (!gameActive) return;
+            if (e.key === "a" || e.key === "ArrowLeft") if(player.position.x > -2) player.position.x -= 2;
+            if (e.key === "d" || e.key === "ArrowRight") if(player.position.x < 2) player.position.x += 2;
+            if (e.key === "Shift") isSprinting = true;
+        });
+        window.addEventListener('keyup', (e) => { if (e.key === "Shift") isSprinting = false; });
+    }
+
+    function startGame() {
+        init();
+        document.getElementById('start-screen').style.display = 'none';
+        document.getElementById('game-over-screen').style.display = 'none';
+        document.getElementById('ui').style.display = 'block';
+        
+        score = 0; stamina = 100; gameActive = true;
+        kediActive = false; kediGrup.visible = false;
+        isShielded = false; shieldOrb.visible = false;
+        
+        spawn();
+        animate();
+
+        kediInterval = setInterval(() => {
+            if(gameActive && !kediActive) {
+                document.getElementById('status-msg').innerText = "KEDİ YAKLAŞIYOR!";
+                setTimeout(() => { if(gameActive) activateKedi(); }, 2000);
+            }
+        }, 15000);
+    }
+
+    function activateKedi() {
+        kediActive = true;
+        chaseTimeLeft = 3.0;
+        kediGrup.visible = true;
+        kediGrup.position.set(player.position.x, 0, 18);
+    }
+
+    function activateShield() {
+        isShielded = true; shieldOrb.visible = true;
+        document.getElementById('shield-indicator').style.display = 'block';
+        setTimeout(() => {
+            isShielded = false; shieldOrb.visible = false;
+            document.getElementById('shield-indicator').style.display = 'none';
+        }, 5000);
+    }
+
+    function animate() {
+        if (!gameActive) return;
+        animationId = requestAnimationFrame(animate);
+
+        camera.position.x += (player.position.x - camera.position.x) * 0.1;
+        camera.lookAt(player.position.x, 1, player.position.z - 5);
+
+        let speedBoost = 1.0;
+        if (isSprinting && stamina > 0) {
+            speedBoost = 1.8;
+            stamina -= 0.8;
+            if(kediActive) {
+                chaseTimeLeft -= 0.018; 
+                kediGrup.position.z += 0.3; 
+            }
+        } else {
+            if (stamina < 100) stamina += 0.3;
+            isSprinting = false;
+        }
+        document.getElementById('stamina-bar').style.width = stamina + "%";
+
+        if (kediActive) {
+            document.getElementById('status-msg').innerText = "KURTUL: " + Math.max(0, chaseTimeLeft).toFixed(1) + "s";
+            if (!isSprinting) kediGrup.position.z -= (baseSpeed + 0.1); 
+            kediGrup.position.x += (player.position.x - kediGrup.position.x) * 0.1;
+
+            if (chaseTimeLeft <= 0) {
+                kediActive = false; kediGrup.visible = false;
+                document.getElementById('status-msg').innerText = "KURTULDUN!";
+                setTimeout(() => { if(gameActive) document.getElementById('status-msg').innerText = ""; }, 2000);
+            }
+            if (kediGrup.position.z < player.position.z + 0.4 && !isShielded) gameOver("Kedi seni yakaladı!");
+        }
+
+        [obstacles, books, shields].forEach((arr, type) => {
+            for (let i = arr.length - 1; i >= 0; i--) {
+                arr[i].position.z += baseSpeed * speedBoost;
+                if (Math.abs(arr[i].position.z - player.position.z) < 0.8 && Math.abs(arr[i].position.x - player.position.x) < 0.8) {
+                    if (type === 0 && !isShielded) gameOver("Engele çarptın!");
+                    else if (type === 1) { score += 100; scene.remove(arr[i]); arr.splice(i, 1); }
+                    else if (type === 2) { activateShield(); scene.remove(arr[i]); arr.splice(i, 1); }
+                } else if (arr[i].position.z > 15) { scene.remove(arr[i]); arr.splice(i, 1); }
+            }
+        });
+
+        document.getElementById('score-val').innerText = score;
+        renderer.render(scene, camera);
+    }
+
+    function spawn() {
+        if (!gameActive) return;
+        let lane = (Math.floor(Math.random() * 3) - 1) * 2;
+        let r = Math.random();
+        if (r > 0.7) {
+            let o = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1, 1), new THREE.MeshPhongMaterial({ color: 0xff0055 }));
+            o.position.set(lane, 0.5, -60); scene.add(o); obstacles.push(o);
+        } else if (r > 0.4) {
+            let b = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), new THREE.MeshPhongMaterial({ color: 0xf1c40f }));
+            b.position.set(lane, 0.5, -60); scene.add(b); books.push(b);
+        } else if (r > 0.3) {
+            let s = new THREE.Mesh(new THREE.SphereGeometry(0.4, 12, 12), new THREE.MeshPhongMaterial({ color: 0x00ffff, emissive: 0x00ffff }));
+            s.position.set(lane, 0.6, -60); scene.add(s); shields.push(s);
+        }
+        spawnTimer = setTimeout(spawn, 800);
+    }
+
+    function gameOver(reason) {
+        gameActive = false;
+        cancelAnimationFrame(animationId);
+        clearTimeout(spawnTimer);
+        clearInterval(kediInterval);
+        document.getElementById('ui').style.display = 'none';
+        document.getElementById('game-over-screen').style.display = 'flex';
+        document.getElementById('death-reason').innerText = reason;
+    }
+
+    function resetGame() {
+        [obstacles, books, shields].forEach(arr => { arr.forEach(obj => scene.remove(obj)); });
+        obstacles = []; books = []; shields = [];
+        document.getElementById('status-msg').innerText = "";
+        startGame();
+    }
+</script>
+</body>
+</html>
